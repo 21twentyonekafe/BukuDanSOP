@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Offline — Buku Pintar 21 Kafe</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: linear-gradient(135deg, #1c1917 0%, #292524 50%, #1a1a1a 100%);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #e7e5e4;
+      padding: 2rem;
+      text-align: center;
+    }
+    .icon  { font-size: 5rem; margin-bottom: 1.5rem; }
+    h1     { font-size: 1.5rem; font-weight: 900; color: #fbbf24; margin-bottom: 0.5rem; }
+    p      { font-size: 0.95rem; color: #a8a29e; line-height: 1.6; max-width: 320px; }
+    .tip   { margin-top: 1.5rem; font-size: 0.8rem; color: #78716c;
+             background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08);
+             border-radius: 1rem; padding: 0.75rem 1rem; max-width: 320px; }
+    button {
+      margin-top: 2rem;
+      padding: 0.75rem 2rem;
+      background: linear-gradient(135deg, #92400e, #78350f);
+      color: #fef3c7;
+      border: none; border-radius: 1rem;
+      font-size: 0.9rem; font-weight: 700; cursor: pointer;
+      transition: opacity 0.2s;
+    }
+    button:active { opacity: 0.8; transform: scale(0.97); }
+  </style>
+</head>
+<body>
+  <div class="icon">☕</div>
+  <h1>Sedang Offline</h1>
+  <p>Koneksi internet tidak tersedia. Halaman yang sudah pernah dibuka mungkin masih bisa diakses.</p>
+  <div class="tip">
+    💡 <strong>Tips:</strong> Coba buka halaman yang sebelumnya sudah dibuka saat online — browser menyimpan cache-nya untuk kamu.
+  </div>
+  <button onclick="location.reload()">🔄 Coba Lagi</button>
+</body>
+</html>
