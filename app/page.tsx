@@ -17,7 +17,7 @@ type Menu = {
   ingredients: string | null; notes: string | null; variants: string | null;
 };
 type VariantRow  = { name: string; takaran: string };
-type GeneralSop  = { id: number; title: string; content: string; icon?: string };
+type GeneralSop  = { id: number; title: string; content: string; icon?: string | null; };
 type AuditLog    = {
   id: number; action_type: string; menu_id: number | null;
   old_data: Record<string, unknown> | null;
