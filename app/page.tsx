@@ -17,7 +17,7 @@ type Menu = {
   ingredients: string | null; notes: string | null; variants: string | null;
 };
 type VariantRow  = { name: string; takaran: string };
-type GeneralSop  = { id: number; title: string; content: string; icon?: string | null; };
+type GeneralSop  = { id: number; title: string; content: string; icon?: string };
 type AuditLog    = {
   id: number; action_type: string; menu_id: number | null;
   old_data: Record<string, unknown> | null;
@@ -61,9 +61,27 @@ const validateImage = (file: File): string | null => {
   return null;
 };
 
+// PIN session: simpan timestamp terakhir berhasil di sessionStorage
+const PIN_SESSION_KEY = "bp21_pin_unlocked_until";
+const PIN_GRACE_MS    = 15 * 60 * 1000; // 15 menit
+
+const isPinUnlocked = (): boolean => {
+  try {
+    const until = parseInt(sessionStorage.getItem(PIN_SESSION_KEY) || "0", 10);
+    return Date.now() < until;
+  } catch { return false; }
+};
+
+const unlockPin = () => {
+  try {
+    sessionStorage.setItem(PIN_SESSION_KEY, String(Date.now() + PIN_GRACE_MS));
+  } catch { /* ignore */ }
+};
+
 const checkPin = (msg = "🔒 Masukkan PIN Admin:"): boolean => {
+  if (isPinUnlocked()) return true;   // masih dalam grace period, skip prompt
   const pin = window.prompt(msg);
-  if (pin === ADMIN_PIN) return true;
+  if (pin === ADMIN_PIN) { unlockPin(); return true; }
   if (pin !== null) alert("❌ PIN SALAH! Akses ditolak.");
   return false;
 };
@@ -469,6 +487,10 @@ export default function Home() {
   // ── KDS Full Screen (Feature #1) ─────────────────────────────
   const [kdsMode, setKdsMode] = useState(false);
 
+  // ── Edit Mode (Manajemen Kategori) ──────────────────────────
+  const [isEditMode, setIsEditMode]       = useState(false);
+  const [catCrudLoading, setCatCrudLoading] = useState(false);
+
   // ── SOP Full Screen ─────────────────────────────────────────
   const [sopFullScreen, setSopFullScreen] = useState<GeneralSop | null>(null);
 
@@ -520,6 +542,14 @@ export default function Home() {
   const [addLoading, setAddLoading]     = useState(false);
   const addFormTopRef                   = useRef<HTMLDivElement>(null);
 
+  // ── Beverage type override (null = auto-detect) ─────────────
+  const [isBeverageOverride, setIsBeverageOverride] = useState<boolean|null>(null);
+
+  // ── Add Category (inline di form) ────────────────────────────
+  const [showAddCatInForm, setShowAddCatInForm] = useState(false);
+  const [newCatNameInForm, setNewCatNameInForm] = useState("");
+  const [addCatInFormLoading, setAddCatInFormLoading] = useState(false);
+
   // ── Add Sub-Category ─────────────────────────────────────────
   const [showAddSubCat, setShowAddSubCat]       = useState(false);
   const [newSubCatName, setNewSubCatName]       = useState("");
@@ -536,7 +566,8 @@ export default function Home() {
 
   // ── Derived ──────────────────────────────────────────────────
   const addSelectedCategoryName = addCategories.find(c=>String(c.id)===addCategoryId)?.name||"";
-  const addIsBeverage           = isBeverageCategory(addSelectedCategoryName);
+  // Pakai override jika user set manual, fallback ke auto-detect
+  const addIsBeverage = isBeverageOverride !== null ? isBeverageOverride : isBeverageCategory(addSelectedCategoryName);
   const isSearching             = searchQuery.trim().length > 0;
 
   // ── Lock body scroll when KDS mode is on ─────────────────────
@@ -692,6 +723,134 @@ export default function Home() {
   };
 
   // ═══════════════════════════════════════════════════════════════
+  // KATEGORI CRUD — Mode Edit
+  // ═══════════════════════════════════════════════════════════════
+  const handleAddCategory = async () => {
+    if (!checkPin()) return;
+    const name = window.prompt("Nama kategori baru:");
+    if (!name?.trim()) return;
+    setCatCrudLoading(true);
+    const tid = toast("loading", "Menambah kategori...");
+    const { data, error } = await supabase.from("categories").insert({ name: name.trim() }).select().single();
+    if (error) { resolveToast(tid, "error", "Gagal menambah kategori."); }
+    else {
+      const updated = [...categories, data].sort((a,b)=>a.name.localeCompare(b.name));
+      setCategories(updated);
+      setAddCategories(updated);
+      resolveToast(tid, "success", `Kategori "${data.name}" ditambahkan.`);
+    }
+    setCatCrudLoading(false);
+  };
+
+  const handleEditCategory = async (cat: Category) => {
+    if (!checkPin()) return;
+    const name = window.prompt("Ubah nama kategori:", cat.name);
+    if (!name?.trim() || name.trim() === cat.name) return;
+    setCatCrudLoading(true);
+    const tid = toast("loading", "Memperbarui kategori...");
+    const { error } = await supabase.from("categories").update({ name: name.trim() }).eq("id", cat.id);
+    if (error) { resolveToast(tid, "error", "Gagal memperbarui kategori."); }
+    else {
+      const updated = categories.map(c=>c.id===cat.id?{...c,name:name.trim()}:c).sort((a,b)=>a.name.localeCompare(b.name));
+      setCategories(updated);
+      setAddCategories(updated);
+      if (selectedCategory?.id === cat.id) setSelectedCategory({...cat, name: name.trim()});
+      resolveToast(tid, "success", `Kategori diperbarui menjadi "${name.trim()}".`);
+    }
+    setCatCrudLoading(false);
+  };
+
+  const handleDeleteCategory = async (cat: Category) => {
+    if (!checkPin()) return;
+    const ok = window.confirm(
+      `⚠️ Hapus kategori "${cat.name}"?\n\nPERINGATAN KERAS: Semua sub-kategori dan menu di dalam kategori ini mungkin akan ikut terhapus atau tidak bisa diakses!\n\nAksi ini TIDAK BISA dibatalkan.`
+    );
+    if (!ok) return;
+    setCatCrudLoading(true);
+    const tid = toast("loading", "Menghapus kategori...");
+    const { error } = await supabase.from("categories").delete().eq("id", cat.id);
+    if (error) { resolveToast(tid, "error", "Gagal menghapus kategori."); }
+    else {
+      const updated = categories.filter(c=>c.id!==cat.id);
+      setCategories(updated);
+      setAddCategories(updated);
+      if (selectedCategory?.id === cat.id) { setSelectedCategory(null); setSubCategories([]); setCatalogMenus([]); }
+      resolveToast(tid, "success", `Kategori "${cat.name}" dihapus.`);
+    }
+    setCatCrudLoading(false);
+  };
+
+  const handleAddSubCategoryEditMode = async () => {
+    if (!selectedCategory) return;
+    if (!checkPin()) return;
+    const name = window.prompt(`Nama sub-kategori baru untuk "${selectedCategory.name}":`);
+    if (!name?.trim()) return;
+    setCatCrudLoading(true);
+    const tid = toast("loading", "Menambah sub-kategori...");
+    const { data, error } = await supabase.from("sub_categories").insert({ category_id: selectedCategory.id, name: name.trim() }).select().single();
+    if (error) { resolveToast(tid, "error", "Gagal menambah sub-kategori."); }
+    else {
+      setSubCategories(p=>[...p,data].sort((a,b)=>a.name.localeCompare(b.name)));
+      resolveToast(tid, "success", `Sub-kategori "${data.name}" ditambahkan.`);
+    }
+    setCatCrudLoading(false);
+  };
+
+  const handleEditSubCategory = async (sub: SubCategory) => {
+    if (!checkPin()) return;
+    const name = window.prompt("Ubah nama sub-kategori:", sub.name);
+    if (!name?.trim() || name.trim() === sub.name) return;
+    setCatCrudLoading(true);
+    const tid = toast("loading", "Memperbarui sub-kategori...");
+    const { error } = await supabase.from("sub_categories").update({ name: name.trim() }).eq("id", sub.id);
+    if (error) { resolveToast(tid, "error", "Gagal memperbarui sub-kategori."); }
+    else {
+      setSubCategories(p=>p.map(s=>s.id===sub.id?{...s,name:name.trim()}:s).sort((a,b)=>a.name.localeCompare(b.name)));
+      if (selectedSubCategory?.id === sub.id) setSelectedSubCategory({...sub, name: name.trim()});
+      resolveToast(tid, "success", `Sub-kategori diperbarui menjadi "${name.trim()}".`);
+    }
+    setCatCrudLoading(false);
+  };
+
+  const handleDeleteSubCategory = async (sub: SubCategory) => {
+    if (!checkPin()) return;
+    const ok = window.confirm(
+      `⚠️ Hapus sub-kategori "${sub.name}"?\n\nPERINGATAN: Semua menu di dalam sub-kategori ini mungkin tidak bisa diakses!\n\nAksi ini TIDAK BISA dibatalkan.`
+    );
+    if (!ok) return;
+    setCatCrudLoading(true);
+    const tid = toast("loading", "Menghapus sub-kategori...");
+    const { error } = await supabase.from("sub_categories").delete().eq("id", sub.id);
+    if (error) { resolveToast(tid, "error", "Gagal menghapus sub-kategori."); }
+    else {
+      setSubCategories(p=>p.filter(s=>s.id!==sub.id));
+      if (selectedSubCategory?.id === sub.id) { setSelectedSubCategory(null); setCatalogMenus([]); }
+      resolveToast(tid, "success", `Sub-kategori "${sub.name}" dihapus.`);
+    }
+    setCatCrudLoading(false);
+  };
+
+  // ═══════════════════════════════════════════════════════════════
+  // ADD CATEGORY (dari form Tambah Menu)
+  // ═══════════════════════════════════════════════════════════════
+  const handleAddCategoryInForm = async () => {
+    if (!newCatNameInForm.trim()) { toast("warning", "Nama kategori tidak boleh kosong."); return; }
+    setAddCatInFormLoading(true);
+    const tid = toast("loading", "Menambah kategori...");
+    const { data, error } = await supabase.from("categories").insert({ name: newCatNameInForm.trim() }).select().single();
+    if (error) { resolveToast(tid, "error", "Gagal menambah kategori."); }
+    else {
+      const updated = [...addCategories, data].sort((a,b)=>a.name.localeCompare(b.name));
+      setAddCategories(updated);
+      setCategories(updated);
+      setAddCategoryId(String(data.id));
+      setNewCatNameInForm(""); setShowAddCatInForm(false);
+      resolveToast(tid, "success", `Kategori "${data.name}" ditambahkan!`);
+    }
+    setAddCatInFormLoading(false);
+  };
+
+  // ═══════════════════════════════════════════════════════════════
   // ADD SUB-CATEGORY
   // ═══════════════════════════════════════════════════════════════
   const handleAddSubCategory = async () => {
@@ -786,6 +945,7 @@ export default function Home() {
     await logAudit("ADD_MENU",data?.id??null,null,payload);
     setAddForm({name:"",serve_type:"",size:"",price:"",sop_text:"",ingredients:"",notes:""});
     setAddVariants([]); setAddImgFile(null); setAddImgPreview(null); setAddEmoji("");
+    setIsBeverageOverride(null);
     setAddCategoryId(""); setAddSubCategoryId("");
     setShowAddSubCat(false); setNewSubCatName("");
     setAddLoading(false);
@@ -806,12 +966,12 @@ export default function Home() {
     const tid = toast("loading","Menyimpan SOP...");
     const content = formatSopText(sopFormContent);
     if (sopModal?.mode==="add"){
-      const {data,error} = await supabase.from("general_sops").insert({title:sopFormTitle,content,icon:sopFormIcon||null}).select().single();
+      const {data,error} = await supabase.from("general_sops").insert({title:sopFormTitle,content,icon:sopFormIcon||undefined}).select().single();
       if(!error&&data){setGeneralSops(p=>[...p,data].sort((a,b)=>a.title.localeCompare(b.title)));resolveToast(tid,"success",`SOP "${sopFormTitle}" ditambahkan.`);}
       else resolveToast(tid,"error","Gagal menyimpan SOP.");
     } else if (sopModal?.sop){
-      const {error} = await supabase.from("general_sops").update({title:sopFormTitle,content,icon:sopFormIcon||null}).eq("id",sopModal.sop.id);
-      if(!error){setGeneralSops(p=>p.map(s=>s.id===sopModal.sop!.id?{...s,title:sopFormTitle,content,icon:sopFormIcon||null}:s));resolveToast(tid,"success","SOP berhasil diperbarui.");}
+      const {error} = await supabase.from("general_sops").update({title:sopFormTitle,content,icon:sopFormIcon||undefined}).eq("id",sopModal.sop.id);
+      if(!error){setGeneralSops(p=>p.map(s=>s.id===sopModal.sop!.id?{...s,title:sopFormTitle,content,icon:sopFormIcon||undefined}:s));resolveToast(tid,"success","SOP berhasil diperbarui.");}
       else resolveToast(tid,"error","Gagal memperbarui SOP.");
     }
     setSopSaving(false); setSopModal(null);
@@ -1176,7 +1336,24 @@ export default function Home() {
   // HOME TAB
   // ═══════════════════════════════════════════════════════════════
   const renderHomeTab = () => (
-    <div className="space-y-5">
+    <div className="space-y-4">
+
+      {/* ── QUICK ACTION: Tombol Tambah Menu ── */}
+      {!selectedMenu && !isSearching && (
+        <button
+          onClick={()=>{setActiveTab("add");closeMenuDetail();setSearchQuery("");}}
+          className={`w-full flex items-center justify-center gap-2.5 py-3.5 rounded-2xl font-bold text-sm transition-all duration-200 active:scale-[0.98]
+            ${dm
+              ?"bg-gradient-to-r from-amber-900/80 to-stone-800/80 hover:from-amber-800 hover:to-stone-700 text-amber-200 border border-amber-700/40 shadow-lg"
+              :"bg-gradient-to-r from-amber-800 to-stone-700 hover:from-amber-700 hover:to-stone-600 text-amber-50 shadow-lg shadow-amber-900/20"}`}>
+          <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+          Tambah Menu Baru
+        </button>
+      )}
+
+      {/* ── SEARCH BAR ── */}
       <div className="relative">
         <span className="absolute left-4 top-1/2 -translate-y-1/2 text-xl pointer-events-none select-none">🔍</span>
         <input type="text" placeholder="Cari nama menu... (cth: americano)"
@@ -1189,6 +1366,7 @@ export default function Home() {
         )}
       </div>
 
+      {/* ── HASIL PENCARIAN ── */}
       {isSearching && (
         <>
           {searchLoading && <Spinner dark={dm} label="Mencari menu..." />}
@@ -1205,40 +1383,151 @@ export default function Home() {
         </>
       )}
 
+      {/* ── KATALOG ── */}
       {!isSearching && (
         <>
           {selectedMenu && renderMenuDetail(selectedMenu,()=>setSelectedMenu(null))}
           {!selectedMenu && (
             <>
+              {/* ── KATEGORI SECTION ── */}
               <div>
-                <SectionLabel text="Kategori" dark={dm} />
-                <div className="flex flex-wrap gap-2 mt-2">
+                <div className="flex items-center justify-between mb-2">
+                  <SectionLabel text="Kategori" dark={dm} />
+                  {/* Toggle Mode Edit */}
+                  <button
+                    onClick={()=>setIsEditMode(v=>!v)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all duration-200
+                      ${isEditMode
+                        ? dm?"bg-amber-700 text-amber-100 shadow-md":"bg-amber-700 text-white shadow-md"
+                        : dm?"bg-stone-700/60 text-stone-400 hover:bg-stone-700 hover:text-stone-200 border border-stone-600"
+                             :"bg-stone-100 text-stone-400 hover:bg-stone-200 hover:text-stone-600 border border-stone-300"}`}>
+                    {isEditMode ? (
+                      <>
+                        <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                        Selesai Edit
+                      </>
+                    ) : (
+                      <>
+                        <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                        Mode Edit
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Mode Edit info banner */}
+                {isEditMode && (
+                  <div className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold mb-2
+                    ${dm?"bg-amber-900/40 text-amber-300 border border-amber-700/40":"bg-amber-50 text-amber-800 border border-amber-200"}`}>
+                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+                    Mode Edit aktif. Tap ✏️ untuk edit, 🗑️ untuk hapus.
+                  </div>
+                )}
+
+                {/* Chip list kategori */}
+                <div className="flex flex-wrap gap-2">
                   {categories.length===0 && <p className={`text-sm ${mutedText}`}>Memuat...</p>}
                   {categories.map(cat=>(
-                    <button key={cat.id}
-                      onClick={()=>setSelectedCategory(selectedCategory?.id===cat.id?null:cat)}
-                      className={`px-4 py-2 rounded-xl text-sm ${selectedCategory?.id===cat.id?btnCoffee:btnGhost}`}>
-                      {cat.name}
-                    </button>
+                    <div key={cat.id} className="flex items-center gap-0.5">
+                      {/* Chip nama — nonaktif klik saat edit mode */}
+                      <button
+                        onClick={()=>setSelectedCategory(selectedCategory?.id===cat.id?null:cat)}
+                        className={`px-3 py-1.5 text-sm transition-all duration-150
+                          ${isEditMode ? "rounded-l-xl " : "rounded-xl "}
+                          ${selectedCategory?.id===cat.id?btnCoffee:btnGhost}`}>
+                        {cat.name}
+                      </button>
+                      {/* Tombol edit & hapus — hanya di mode edit */}
+                      {isEditMode && (
+                        <div className="flex">
+                          <button onClick={()=>handleEditCategory(cat)} disabled={catCrudLoading}
+                            className={`h-full px-2 py-1.5 text-xs transition
+                              ${dm?"bg-stone-700 hover:bg-amber-800 text-stone-300 hover:text-amber-200":"bg-stone-200 hover:bg-amber-100 text-stone-500 hover:text-amber-700 border-y border-stone-300"}`}>
+                            ✏️
+                          </button>
+                          <button onClick={()=>handleDeleteCategory(cat)} disabled={catCrudLoading}
+                            className={`h-full px-2 py-1.5 rounded-r-xl text-xs transition
+                              ${dm?"bg-stone-700 hover:bg-rose-900 text-stone-300 hover:text-rose-300":"bg-stone-200 hover:bg-rose-100 text-stone-500 hover:text-rose-600 border border-l-0 border-stone-300"}`}>
+                            🗑️
+                          </button>
+                        </div>
+                      )}
+                      {/* Chip normal tanpa tombol — rounded full */}
+                      {!isEditMode && null}
+                    </div>
                   ))}
+                  {/* Tombol Tambah Kategori — hanya di mode edit */}
+                  {isEditMode && (
+                    <button onClick={handleAddCategory} disabled={catCrudLoading}
+                      className={`px-3 py-1.5 rounded-xl text-sm font-bold flex items-center gap-1 transition
+                        ${dm?"bg-lime-900/60 hover:bg-lime-800 text-lime-300 border border-lime-700/50"
+                            :"bg-lime-50 hover:bg-lime-100 text-lime-700 border border-lime-300"}`}>
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14"/></svg>
+                      Kategori
+                    </button>
+                  )}
                 </div>
               </div>
 
+              {/* ── SUB-KATEGORI SECTION ── */}
               {selectedCategory && subCategories.length>0 && (
                 <div>
                   <SectionLabel text="Sub-Kategori" dark={dm} />
                   <div className="flex flex-wrap gap-2 mt-2">
                     {subCategories.map(sub=>(
-                      <button key={sub.id}
-                        onClick={()=>setSelectedSubCategory(selectedSubCategory?.id===sub.id?null:sub)}
-                        className={`px-4 py-2 rounded-xl text-sm ${selectedSubCategory?.id===sub.id?btnMatcha:btnGhost}`}>
-                        {sub.name}
-                      </button>
+                      <div key={sub.id} className="flex items-center gap-0.5">
+                        <button
+                          onClick={()=>setSelectedSubCategory(selectedSubCategory?.id===sub.id?null:sub)}
+                          className={`px-3 py-1.5 text-sm transition-all duration-150
+                            ${isEditMode ? "rounded-l-xl " : "rounded-xl "}
+                            ${selectedSubCategory?.id===sub.id?btnMatcha:btnGhost}`}>
+                          {sub.name}
+                        </button>
+                        {isEditMode && (
+                          <div className="flex">
+                            <button onClick={()=>handleEditSubCategory(sub)} disabled={catCrudLoading}
+                              className={`h-full px-2 py-1.5 text-xs transition
+                                ${dm?"bg-stone-700 hover:bg-amber-800 text-stone-300 hover:text-amber-200":"bg-stone-200 hover:bg-amber-100 text-stone-500 hover:text-amber-700 border-y border-stone-300"}`}>
+                              ✏️
+                            </button>
+                            <button onClick={()=>handleDeleteSubCategory(sub)} disabled={catCrudLoading}
+                              className={`h-full px-2 py-1.5 rounded-r-xl text-xs transition
+                                ${dm?"bg-stone-700 hover:bg-rose-900 text-stone-300 hover:text-rose-300":"bg-stone-200 hover:bg-rose-100 text-stone-500 hover:text-rose-600 border border-l-0 border-stone-300"}`}>
+                              🗑️
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     ))}
+                    {isEditMode && (
+                      <button onClick={handleAddSubCategoryEditMode} disabled={catCrudLoading}
+                        className={`px-3 py-1.5 rounded-xl text-sm font-bold flex items-center gap-1 transition
+                          ${dm?"bg-lime-900/60 hover:bg-lime-800 text-lime-300 border border-lime-700/50"
+                              :"bg-lime-50 hover:bg-lime-100 text-lime-700 border border-lime-300"}`}>
+                        <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14"/></svg>
+                        Sub-Kategori
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              {/* Sub-kategori kosong tapi selectedCategory ada + edit mode — tampil tombol tambah */}
+              {selectedCategory && subCategories.length===0 && isEditMode && (
+                <div>
+                  <SectionLabel text="Sub-Kategori" dark={dm} />
+                  <div className="flex flex-wrap gap-2 mt-2">
+                    <button onClick={handleAddSubCategoryEditMode} disabled={catCrudLoading}
+                      className={`px-3 py-1.5 rounded-xl text-sm font-bold flex items-center gap-1 transition
+                        ${dm?"bg-lime-900/60 hover:bg-lime-800 text-lime-300 border border-lime-700/50"
+                            :"bg-lime-50 hover:bg-lime-100 text-lime-700 border border-lime-300"}`}>
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14"/></svg>
+                      Tambah Sub-Kategori
+                    </button>
                   </div>
                 </div>
               )}
 
+              {/* ── MENU LIST ── */}
               {catalogLoading && <Spinner dark={dm} label="Memuat menu..." />}
               {!catalogLoading && catalogMenus.length>0 && (
                 <div className="space-y-3">
@@ -1274,7 +1563,6 @@ export default function Home() {
       )}
     </div>
   );
-
   // ═══════════════════════════════════════════════════════════════
   // SOP TAB
   // ═══════════════════════════════════════════════════════════════
@@ -1464,16 +1752,67 @@ export default function Home() {
       <p className={`text-sm ${mutedText}`}>Form dilindungi PIN Admin. PIN diminta saat menekan tombol simpan.</p>
       <div className="space-y-4">
 
-        {/* Kategori */}
-        <FormField label="Kategori *">
-          <select value={addCategoryId} onChange={e=>setAddCategoryId(e.target.value)}
-            className={`w-full px-4 py-3 rounded-2xl ${inputCls}`}>
-            <option value="">-- Pilih Kategori --</option>
-            {addCategories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-        </FormField>
+        {/* Kategori + inline tambah kategori */}
+        <div className="space-y-2">
+          <div className="flex items-end gap-2">
+            <div className="flex-1">
+              <FormField label="Kategori *">
+                <select value={addCategoryId} onChange={e=>{setAddCategoryId(e.target.value);setIsBeverageOverride(null);}}
+                  className={`w-full px-4 py-3 rounded-2xl ${inputCls}`}>
+                  <option value="">-- Pilih Kategori --</option>
+                  {addCategories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </FormField>
+            </div>
+            <button
+              onClick={()=>{if(!checkPin()) return; setShowAddCatInForm(v=>!v); setNewCatNameInForm("");}}
+              title="Tambah kategori baru"
+              className={`mb-0.5 h-[50px] w-[50px] shrink-0 rounded-2xl text-xl font-bold flex items-center justify-center transition ${showAddCatInForm?btnMatcha:btnGhost}`}>+</button>
+          </div>
+          {showAddCatInForm && (
+            <div className={`rounded-2xl p-4 space-y-3 border ${dm?"bg-stone-800/60 border-stone-700":"bg-amber-50 border-amber-200"}`}>
+              <p className={`text-xs font-bold ${dm?"text-amber-400":"text-amber-700"}`}>➕ Tambah Kategori Baru</p>
+              <div className="flex gap-2">
+                <input type="text" placeholder="cth: Beverages, Main Course..."
+                  value={newCatNameInForm} onChange={e=>setNewCatNameInForm(e.target.value)}
+                  onKeyDown={e=>e.key==="Enter"&&handleAddCategoryInForm()}
+                  className={`flex-1 px-4 py-2.5 rounded-xl text-sm ${inputCls}`} autoFocus />
+                <button onClick={handleAddCategoryInForm} disabled={addCatInFormLoading}
+                  className={`px-4 py-2.5 rounded-xl text-sm font-bold disabled:opacity-60 ${btnMatcha}`}>
+                  {addCatInFormLoading?"...":"Simpan"}
+                </button>
+                <button onClick={()=>{setShowAddCatInForm(false);setNewCatNameInForm("");}}
+                  className={`px-3 py-2.5 rounded-xl text-sm font-bold ${btnGhost}`}>✕</button>
+              </div>
+            </div>
+          )}
+        </div>
 
-        {addCategoryId && <CategoryTypeBadge isBeverage={addIsBeverage} dark={dm} />}
+        {addCategoryId && (
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Badge info — klik untuk toggle manual */}
+            <button
+              type="button"
+              onClick={()=>setIsBeverageOverride(v => v === null ? !isBeverageCategory(addSelectedCategoryName) : !v)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold w-fit transition-all active:scale-95
+                ${addIsBeverage
+                  ? dm?"bg-sky-900/50 text-sky-300 border border-sky-700/50 hover:bg-sky-800/60":"bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100"
+                  : dm?"bg-orange-900/50 text-orange-300 border border-orange-700/50 hover:bg-orange-800/60":"bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100"}`}>
+              <span>{addIsBeverage?"🥤":"🍽️"}</span>
+              <span>{addIsBeverage?"Minuman — Serve Type & Size aktif":"Makanan — Serve Type & Size disembunyikan"}</span>
+              <span className={`ml-1 text-[10px] opacity-60`}>▼ tap ganti</span>
+            </button>
+            {/* Indikator jika override aktif */}
+            {isBeverageOverride !== null && (
+              <button
+                onClick={()=>setIsBeverageOverride(null)}
+                className={`text-[10px] px-2 py-1 rounded-lg font-semibold transition
+                  ${dm?"bg-amber-900/40 text-amber-400 border border-amber-700/40 hover:bg-amber-900":"bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100"}`}>
+                ↺ reset ke otomatis
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Sub-Kategori + inline add */}
         {addCategoryId ? (
@@ -1658,35 +1997,58 @@ export default function Home() {
 
       <div className="relative z-10 max-w-md mx-auto min-h-screen flex flex-col pb-28">
 
-        {/* STICKY HEADER */}
-        <header className={`sticky top-0 z-20 px-4 pt-5 pb-0
-          ${dm?"bg-stone-950/85 backdrop-blur-2xl border-b border-white/[0.07]"
-              :"bg-stone-50/85 backdrop-blur-2xl border-b border-stone-200/70"}`}>
-          <div className="flex justify-between items-center mb-4">
-            <div>
-              <h1 className="text-xl font-black tracking-tight leading-none">
-                <span className={dm?"text-stone-100":"text-stone-900"}>☕ Buku Pintar </span>
-                <span className={dm?"text-amber-400":"text-amber-800"}>21 Kafe</span>
-              </h1>
-              <p className={`text-xs mt-0.5 ${mutedText}`}>Panduan resep & SOP barista</p>
+        {/* ── STICKY HEADER (redesigned) ── */}
+        <header className={`sticky top-0 z-20
+          ${dm?"bg-stone-950/90 backdrop-blur-2xl border-b border-white/[0.06]"
+              :"bg-white/90 backdrop-blur-2xl border-b border-stone-200/80 shadow-sm"}`}>
+
+          {/* Top row — logo + dark mode toggle */}
+          <div className={`px-5 pt-4 pb-3 flex items-center justify-between gap-3`}>
+            {/* Logo block */}
+            <div className="flex items-center gap-3 min-w-0">
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-xl shrink-0 shadow-md
+                ${dm?"bg-gradient-to-br from-amber-800 to-stone-700":"bg-gradient-to-br from-amber-700 to-amber-900"}`}>
+                ☕
+              </div>
+              <div className="min-w-0">
+                <h1 className="leading-none">
+                  <span className={`text-[11px] font-bold uppercase tracking-[0.2em] block mb-0.5 ${dm?"text-stone-500":"text-stone-400"}`}>
+                    Menu & SOP
+                  </span>
+                  <span className={`text-lg font-black tracking-tight ${dm?"text-amber-400":"text-amber-800"}`}>
+                    21 Kafe
+                  </span>
+                </h1>
+              </div>
             </div>
-            <button onClick={()=>setDarkMode(!dm)} aria-label="Toggle dark mode"
-              className={`relative h-8 w-[3.25rem] rounded-full transition-all duration-300 focus:outline-none
-                ${dm?"bg-gradient-to-r from-lime-700 to-green-800":"bg-gradient-to-r from-stone-300 to-stone-400"}`}>
-              <span className={`absolute top-1 w-6 h-6 rounded-full bg-white shadow-md flex items-center justify-center text-sm transition-all duration-300
-                ${dm?"left-[calc(100%-1.75rem)]":"left-1"}`}>
-                {dm?"🌙":"☀️"}
-              </span>
-            </button>
+
+            {/* Right controls */}
+            <div className="flex items-center gap-2 shrink-0">
+              
+              {/* Dark mode toggle */}
+              <button onClick={()=>setDarkMode(!dm)} aria-label="Toggle dark mode"
+                className={`relative h-8 w-[3.25rem] rounded-full transition-all duration-300 focus:outline-none shadow-inner
+                  ${dm?"bg-gradient-to-r from-lime-800 to-green-900":"bg-gradient-to-r from-stone-300 to-stone-400"}`}>
+                <span className={`absolute top-1 w-6 h-6 rounded-full bg-white shadow-md flex items-center justify-center text-sm transition-all duration-300
+                  ${dm?"left-[calc(100%-1.75rem)]":"left-1"}`}>
+                  {dm?"🌙":"☀️"}
+                </span>
+              </button>
+            </div>
           </div>
-          <nav className="flex">
+
+          {/* Bottom row — tab navigation */}
+          <nav className={`flex border-t ${dm?"border-white/[0.05]":"border-stone-100"}`}>
             {tabs.map(tab=>(
               <button key={tab.id}
-                onClick={()=>{setActiveTab(tab.id);closeMenuDetail();setSearchQuery("");}}
-                className={`flex-1 flex flex-col items-center gap-0.5 pb-3 pt-1 text-xs font-bold transition-all duration-200
+                onClick={()=>{setActiveTab(tab.id);closeMenuDetail();setSearchQuery("");setIsEditMode(false);}}
+                className={`flex-1 flex flex-col items-center gap-0.5 pb-3 pt-2.5 text-[11px] font-bold transition-all duration-200 relative
                   ${activeTab===tab.id?tabActive:tabInactive}`}>
-                <span className="text-xl">{tab.icon}</span>
-                <span>{tab.label}</span>
+                <span className="text-[18px] leading-none">{tab.icon}</span>
+                <span className="tracking-wide">{tab.label}</span>
+                {activeTab===tab.id && (
+                  <span className={`absolute bottom-0 left-1/2 -translate-x-1/2 w-6 h-0.5 rounded-full ${dm?"bg-lime-400":"bg-lime-600"}`} />
+                )}
               </button>
             ))}
           </nav>
